@@ -135,3 +135,490 @@ parse_args() {
         esac
     done
 }
+
+# Check prerequisites
+check_prerequisites() {
+    info "Checking prerequisites..."
+
+    # Check AWS CLI
+    if ! command -v aws &> /dev/null; then
+        error "AWS CLI is not installed or not in PATH"
+        exit 1
+    fi
+
+    # Check jq
+    if ! command -v jq &> /dev/null; then
+        error "jq is not installed or not in PATH"
+        exit 1
+    fi
+
+    # Check bc for arithmetic operations
+    if ! command -v bc &> /dev/null; then
+        error "bc is not installed or not in PATH"
+        exit 1
+    fi
+
+    # Set AWS profile if specified
+    if [[ -n "${AWS_PROFILE}" ]]; then
+        export AWS_PROFILE="${AWS_PROFILE}"
+        info "Using AWS profile: ${AWS_PROFILE}"
+    fi
+
+    # Set AWS region
+    if [[ -n "${AWS_REGION}" ]]; then
+        export AWS_DEFAULT_REGION="${AWS_REGION}"
+        info "Using AWS region: ${AWS_REGION}"
+    else
+        AWS_REGION=$(aws configure get region 2>/dev/null || echo "us-east-1")
+        export AWS_DEFAULT_REGION="${AWS_REGION}"
+        info "Using default AWS region: ${AWS_REGION}"
+    fi
+
+    # Check AWS credentials
+    if ! aws sts get-caller-identity &> /dev/null; then
+        error "AWS credentials not configured or invalid"
+        exit 1
+    fi
+
+    # Get AWS account ID
+    AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+    info "AWS Account ID: ${AWS_ACCOUNT_ID}"
+
+    success "Prerequisites check completed"
+}
+
+# Generate unique identifiers
+generate_identifiers() {
+    info "Generating unique identifiers..."
+
+    RANDOM_SUFFIX=$(aws secretsmanager get-random-password \
+        --exclude-punctuation --exclude-uppercase \
+        --password-length 6 --require-each-included-type \
+        --output text --query RandomPassword 2>/dev/null || \
+        echo "$(date +%s | tail -c 7)")
+
+    export API_NAME="advanced-deployment-api-${RANDOM_SUFFIX}"
+    export BLUE_FUNCTION_NAME="blue-api-function-${RANDOM_SUFFIX}"
+    export GREEN_FUNCTION_NAME="green-api-function-${RANDOM_SUFFIX}"
+    export LAMBDA_ROLE_NAME="api-deployment-lambda-role-${RANDOM_SUFFIX}"
+
+    info "Generated identifiers with suffix: ${RANDOM_SUFFIX}"
+    
+    # Save state
+    cat > "${STATE_FILE}" << EOF
+RANDOM_SUFFIX=${RANDOM_SUFFIX}
+API_NAME=${API_NAME}
+BLUE_FUNCTION_NAME=${BLUE_FUNCTION_NAME}
+GREEN_FUNCTION_NAME=${GREEN_FUNCTION_NAME}
+LAMBDA_ROLE_NAME=${LAMBDA_ROLE_NAME}
+AWS_REGION=${AWS_REGION}
+AWS_ACCOUNT_ID=${AWS_ACCOUNT_ID}
+DEPLOYMENT_TIMESTAMP=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+EOF
+
+    success "Identifiers generated and saved to state file"
+}
+
+# Create IAM role for Lambda functions
+create_iam_role() {
+    info "Creating IAM role for Lambda functions..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would create IAM role: ${LAMBDA_ROLE_NAME}"
+        return 0
+    fi
+
+    # Create IAM role
+    aws iam create-role \
+        --role-name "${LAMBDA_ROLE_NAME}" \
+        --assume-role-policy-document '{
+            "Version": "2012-10-17",
+            "Statement": [
+                {
+                    "Effect": "Allow",
+                    "Principal": {
+                        "Service": "lambda.amazonaws.com"
+                    },
+                    "Action": "sts:AssumeRole"
+                }
+            ]
+        }' \
+        --tags '[
+            {
+                "Key": "Purpose",
+                "Value": "API-Gateway-Deployment-Demo"
+            },
+            {
+                "Key": "Environment",
+                "Value": "Development"
+            }
+        ]' > /dev/null
+
+    # Attach basic execution policy
+    aws iam attach-role-policy \
+        --role-name "${LAMBDA_ROLE_NAME}" \
+        --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+    # Wait for role propagation
+    info "Waiting for IAM role propagation..."
+    sleep 15
+
+    export LAMBDA_ROLE_ARN="arn:aws:iam::${AWS_ACCOUNT_ID}:role/${LAMBDA_ROLE_NAME}"
+    
+    success "IAM role created: ${LAMBDA_ROLE_ARN}"
+}
+
+# Create Lambda functions
+create_lambda_functions() {
+    info "Creating Lambda functions..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would create Lambda functions: ${BLUE_FUNCTION_NAME}, ${GREEN_FUNCTION_NAME}"
+        return 0
+    fi
+
+    # Create Blue function code
+    cat > "${SCRIPT_DIR}/blue-function.py" << 'EOF'
+import json
+import os
+
+def lambda_handler(event, context):
+    return {
+        'statusCode': 200,
+        'headers': {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*'
+        },
+        'body': json.dumps({
+            'message': 'Hello from Blue environment!',
+            'version': 'v1.0.0',
+            'environment': 'blue',
+            'timestamp': context.aws_request_id
+        })
+    }
+EOF
+
+    # Create Green function code
+    cat > "${SCRIPT_DIR}/green-function.py" << 'EOF'
+import json
+import os
+
+def lambda_handler(event, context):
+    return {
+        'statusCode': 200,
+        'headers': {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*'
+        },
+        'body': json.dumps({
+            'message': 'Hello from Green environment!',
+            'version': 'v2.0.0',
+            'environment': 'green',
+            'timestamp': context.aws_request_id,
+            'new_feature': 'Enhanced response format'
+        })
+    }
+EOF
+
+    # Package functions
+    cd "${SCRIPT_DIR}"
+    zip -q blue-function.zip blue-function.py
+    zip -q green-function.zip green-function.py
+
+    # Create Blue Lambda function
+    aws lambda create-function \
+        --function-name "${BLUE_FUNCTION_NAME}" \
+        --runtime python3.9 \
+        --role "${LAMBDA_ROLE_ARN}" \
+        --handler blue-function.lambda_handler \
+        --zip-file fileb://blue-function.zip \
+        --description "Blue environment API function" \
+        --timeout 30 \
+        --memory-size 128 \
+        --tags Purpose=API-Gateway-Deployment-Demo,Environment=Blue > /dev/null
+
+    # Create Green Lambda function
+    aws lambda create-function \
+        --function-name "${GREEN_FUNCTION_NAME}" \
+        --runtime python3.9 \
+        --role "${LAMBDA_ROLE_ARN}" \
+        --handler green-function.lambda_handler \
+        --zip-file fileb://green-function.zip \
+        --description "Green environment API function" \
+        --timeout 30 \
+        --memory-size 128 \
+        --tags Purpose=API-Gateway-Deployment-Demo,Environment=Green > /dev/null
+
+    # Get function ARNs
+    export BLUE_FUNCTION_ARN=$(aws lambda get-function \
+        --function-name "${BLUE_FUNCTION_NAME}" \
+        --query Configuration.FunctionArn --output text)
+
+    export GREEN_FUNCTION_ARN=$(aws lambda get-function \
+        --function-name "${GREEN_FUNCTION_NAME}" \
+        --query Configuration.FunctionArn --output text)
+
+    # Update state file
+    echo "BLUE_FUNCTION_ARN=${BLUE_FUNCTION_ARN}" >> "${STATE_FILE}"
+    echo "GREEN_FUNCTION_ARN=${GREEN_FUNCTION_ARN}" >> "${STATE_FILE}"
+
+    success "Lambda functions created successfully"
+}
+
+# Create API Gateway
+create_api_gateway() {
+    info "Creating API Gateway..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would create API Gateway: ${API_NAME}"
+        return 0
+    fi
+
+    # Create REST API
+    export API_ID=$(aws apigateway create-rest-api \
+        --name "${API_NAME}" \
+        --description "Advanced deployment patterns demo API" \
+        --query id --output text)
+
+    # Get root resource ID
+    export ROOT_RESOURCE_ID=$(aws apigateway get-resources \
+        --rest-api-id "${API_ID}" \
+        --query 'items[?path==`/`].id' --output text)
+
+    # Create /hello resource
+    export HELLO_RESOURCE_ID=$(aws apigateway create-resource \
+        --rest-api-id "${API_ID}" \
+        --parent-id "${ROOT_RESOURCE_ID}" \
+        --path-part hello \
+        --query id --output text)
+
+    # Create GET method for Blue environment
+    aws apigateway put-method \
+        --rest-api-id "${API_ID}" \
+        --resource-id "${HELLO_RESOURCE_ID}" \
+        --http-method GET \
+        --authorization-type NONE > /dev/null
+
+    # Create Lambda integration for Blue environment
+    aws apigateway put-integration \
+        --rest-api-id "${API_ID}" \
+        --resource-id "${HELLO_RESOURCE_ID}" \
+        --http-method GET \
+        --type AWS_PROXY \
+        --integration-http-method POST \
+        --uri "arn:aws:apigateway:${AWS_REGION}:lambda:path/2015-03-31/functions/${BLUE_FUNCTION_ARN}/invocations" > /dev/null
+
+    # Grant API Gateway permission to invoke Blue Lambda
+    aws lambda add-permission \
+        --function-name "${BLUE_FUNCTION_NAME}" \
+        --statement-id "api-gateway-blue-${RANDOM_SUFFIX}" \
+        --action lambda:InvokeFunction \
+        --principal apigateway.amazonaws.com \
+        --source-arn "arn:aws:execute-api:${AWS_REGION}:${AWS_ACCOUNT_ID}:${API_ID}/*/*" > /dev/null
+
+    # Grant API Gateway permission to invoke Green Lambda
+    aws lambda add-permission \
+        --function-name "${GREEN_FUNCTION_NAME}" \
+        --statement-id "api-gateway-green-${RANDOM_SUFFIX}" \
+        --action lambda:InvokeFunction \
+        --principal apigateway.amazonaws.com \
+        --source-arn "arn:aws:execute-api:${AWS_REGION}:${AWS_ACCOUNT_ID}:${API_ID}/*/*" > /dev/null
+
+    export API_ENDPOINT="https://${API_ID}.execute-api.${AWS_REGION}.amazonaws.com"
+
+    # Update state file
+    echo "API_ID=${API_ID}" >> "${STATE_FILE}"
+    echo "API_ENDPOINT=${API_ENDPOINT}" >> "${STATE_FILE}"
+    echo "ROOT_RESOURCE_ID=${ROOT_RESOURCE_ID}" >> "${STATE_FILE}"
+    echo "HELLO_RESOURCE_ID=${HELLO_RESOURCE_ID}" >> "${STATE_FILE}"
+
+    success "API Gateway created: ${API_ENDPOINT}"
+}
+
+# Create stages and deployments
+create_stages() {
+    info "Creating API Gateway stages..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would create production and staging stages"
+        return 0
+    fi
+
+    # Create initial deployment for production (Blue)
+    export BLUE_DEPLOYMENT_ID=$(aws apigateway create-deployment \
+        --rest-api-id "${API_ID}" \
+        --stage-name production \
+        --stage-description "Production stage with Blue environment" \
+        --description "Initial Blue deployment" \
+        --query id --output text)
+
+    # Configure production stage settings
+    aws apigateway update-stage \
+        --rest-api-id "${API_ID}" \
+        --stage-name production \
+        --patch-operations \
+            'op=replace,path=/cacheClusterEnabled,value=false' \
+            'op=replace,path=/tracingEnabled,value=true' \
+            'op=replace,path=/*/*/throttling/rateLimit,value=1000' \
+            'op=replace,path=/*/*/throttling/burstLimit,value=2000' \
+            'op=replace,path=/*/*/logging/loglevel,value=INFO' \
+            'op=replace,path=/*/*/logging/dataTrace,value=true' \
+            'op=replace,path=/*/*/metricsEnabled,value=true' > /dev/null
+
+    # Update integration to point to Green Lambda for staging
+    aws apigateway update-integration \
+        --rest-api-id "${API_ID}" \
+        --resource-id "${HELLO_RESOURCE_ID}" \
+        --http-method GET \
+        --patch-operations "op=replace,path=/uri,value=arn:aws:apigateway:${AWS_REGION}:lambda:path/2015-03-31/functions/${GREEN_FUNCTION_ARN}/invocations" > /dev/null
+
+    # Create staging deployment (Green)
+    export GREEN_DEPLOYMENT_ID=$(aws apigateway create-deployment \
+        --rest-api-id "${API_ID}" \
+        --stage-name staging \
+        --stage-description "Staging stage for Green environment testing" \
+        --description "Green environment deployment" \
+        --query id --output text)
+
+    # Update state file
+    echo "BLUE_DEPLOYMENT_ID=${BLUE_DEPLOYMENT_ID}" >> "${STATE_FILE}"
+    echo "GREEN_DEPLOYMENT_ID=${GREEN_DEPLOYMENT_ID}" >> "${STATE_FILE}"
+
+    success "API Gateway stages created successfully"
+}
+
+# Set up CloudWatch monitoring
+setup_monitoring() {
+    info "Setting up CloudWatch monitoring and alarms..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would create CloudWatch alarms"
+        return 0
+    fi
+
+    # Create CloudWatch alarm for 4XX errors
+    aws cloudwatch put-metric-alarm \
+        --alarm-name "${API_NAME}-4xx-errors" \
+        --alarm-description "API Gateway 4XX errors" \
+        --metric-name 4XXError \
+        --namespace AWS/ApiGateway \
+        --statistic Sum \
+        --period 300 \
+        --threshold 10 \
+        --comparison-operator GreaterThanThreshold \
+        --evaluation-periods 2 \
+        --dimensions Name=ApiName,Value="${API_NAME}" Name=Stage,Value=production \
+        --tags '[
+            {
+                "Key": "Purpose",
+                "Value": "API-Gateway-Deployment-Demo"
+            }
+        ]' > /dev/null
+
+    # Create CloudWatch alarm for 5XX errors
+    aws cloudwatch put-metric-alarm \
+        --alarm-name "${API_NAME}-5xx-errors" \
+        --alarm-description "API Gateway 5XX errors" \
+        --metric-name 5XXError \
+        --namespace AWS/ApiGateway \
+        --statistic Sum \
+        --period 300 \
+        --threshold 5 \
+        --comparison-operator GreaterThanThreshold \
+        --evaluation-periods 1 \
+        --dimensions Name=ApiName,Value="${API_NAME}" Name=Stage,Value=production \
+        --tags '[
+            {
+                "Key": "Purpose",
+                "Value": "API-Gateway-Deployment-Demo"
+            }
+        ]' > /dev/null
+
+    # Create CloudWatch alarm for latency
+    aws cloudwatch put-metric-alarm \
+        --alarm-name "${API_NAME}-high-latency" \
+        --alarm-description "API Gateway high latency" \
+        --metric-name Latency \
+        --namespace AWS/ApiGateway \
+        --statistic Average \
+        --period 300 \
+        --threshold 5000 \
+        --comparison-operator GreaterThanThreshold \
+        --evaluation-periods 2 \
+        --dimensions Name=ApiName,Value="${API_NAME}" Name=Stage,Value=production \
+        --tags '[
+            {
+                "Key": "Purpose",
+                "Value": "API-Gateway-Deployment-Demo"
+            }
+        ]' > /dev/null
+
+    success "CloudWatch monitoring configured"
+}
+
+# Implement canary deployment
+implement_canary_deployment() {
+    info "Implementing canary deployment with ${CANARY_PERCENTAGE}% traffic..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would create canary deployment with ${CANARY_PERCENTAGE}% traffic"
+        return 0
+    fi
+
+    # Create canary deployment
+    aws apigateway create-deployment \
+        --rest-api-id "${API_ID}" \
+        --stage-name production \
+        --description "Canary deployment - ${CANARY_PERCENTAGE}% Green traffic" \
+        --canary-settings "{
+            \"percentTraffic\": ${CANARY_PERCENTAGE},
+            \"deploymentId\": \"${GREEN_DEPLOYMENT_ID}\",
+            \"stageVariableOverrides\": {
+                \"environment\": \"canary\"
+            },
+            \"useStageCache\": false
+        }" > /dev/null
+
+    # Wait for deployment propagation
+    sleep 5
+
+    success "Canary deployment created with ${CANARY_PERCENTAGE}% traffic to Green environment"
+}
+
+# Monitor deployment health
+monitor_deployment() {
+    local duration=$1
+    info "Monitoring deployment health for ${duration} seconds..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would monitor deployment for ${duration} seconds"
+        return 0
+    fi
+
+    local end_time=$(($(date +%s) + duration))
+    local error_count=0
+
+    while [[ $(date +%s) -lt $end_time ]]; do
+        # Check for 5XX errors
+        error_count=$(aws cloudwatch get-metric-statistics \
+            --namespace AWS/ApiGateway \
+            --metric-name 5XXError \
+            --dimensions Name=ApiName,Value="${API_NAME}" Name=Stage,Value=production \
+            --start-time "$(date -u -d '5 minutes ago' +%Y-%m-%dT%H:%M:%S)" \
+            --end-time "$(date -u +%Y-%m-%dT%H:%M:%S)" \
+            --period 300 \
+            --statistics Sum \
+            --query 'Datapoints[0].Sum' --output text 2>/dev/null || echo "0")
+
+        if [[ "${error_count}" != "null" ]] && [[ "${error_count}" != "None" ]] && [[ "${error_count}" != "0" ]]; then
+            error "Error detected during monitoring! Error count: ${error_count}"
+            return 1
+        fi
+
+        info "Health check passed - no errors detected"
+        sleep 30
+    done
+
+    success "Monitoring completed successfully"
+    return 0
+}
