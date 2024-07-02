@@ -622,3 +622,107 @@ monitor_deployment() {
     success "Monitoring completed successfully"
     return 0
 }
+
+# Automated traffic shifting
+automated_traffic_shifting() {
+    info "Starting automated traffic shifting..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would perform automated traffic shifting: ${TRAFFIC_STEPS}"
+        return 0
+    fi
+
+    IFS=',' read -ra STEPS <<< "${TRAFFIC_STEPS}"
+    
+    for step in "${STEPS[@]}"; do
+        info "Shifting traffic to ${step}%..."
+        
+        # Update canary traffic percentage
+        aws apigateway update-stage \
+            --rest-api-id "${API_ID}" \
+            --stage-name production \
+            --patch-operations "op=replace,path=/canarySettings/percentTraffic,value=${step}" > /dev/null
+
+        # Monitor deployment health
+        if ! monitor_deployment "${MONITORING_INTERVAL}"; then
+            error "Health check failed at ${step}% traffic - initiating rollback"
+            rollback_deployment
+            return 1
+        fi
+
+        success "Traffic shift to ${step}% completed successfully"
+    done
+
+    success "Automated traffic shifting completed"
+}
+
+# Rollback deployment
+rollback_deployment() {
+    warning "Initiating rollback to Blue environment..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would rollback to Blue environment"
+        return 0
+    fi
+
+    # Remove canary settings (rollback to Blue)
+    aws apigateway update-stage \
+        --rest-api-id "${API_ID}" \
+        --stage-name production \
+        --patch-operations "op=remove,path=/canarySettings" > /dev/null
+
+    success "Rollback to Blue environment completed"
+}
+
+# Promote to production
+promote_to_production() {
+    info "Promoting Green environment to full production..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would promote Green environment to production"
+        return 0
+    fi
+
+    # Promote Green to production (remove canary, update deployment)
+    aws apigateway update-stage \
+        --rest-api-id "${API_ID}" \
+        --stage-name production \
+        --patch-operations \
+            "op=replace,path=/deploymentId,value=${GREEN_DEPLOYMENT_ID}" \
+            "op=remove,path=/canarySettings" > /dev/null
+
+    success "Green environment promoted to full production"
+}
+
+# Run validation tests
+run_validation_tests() {
+    if [[ "${SKIP_TESTS}" == "true" ]]; then
+        info "Skipping validation tests"
+        return 0
+    fi
+
+    info "Running validation tests..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would run validation tests"
+        return 0
+    fi
+
+    # Test Blue environment (production)
+    info "Testing Blue environment..."
+    blue_response=$(curl -s "${API_ENDPOINT}/production/hello" || echo "ERROR")
+    if [[ "${blue_response}" == "ERROR" ]]; then
+        error "Failed to test Blue environment"
+        return 1
+    fi
+
+    # Test Green environment (staging)
+    info "Testing Green environment..."
+    green_response=$(curl -s "${API_ENDPOINT}/staging/hello" || echo "ERROR")
+    if [[ "${green_response}" == "ERROR" ]]; then
+        error "Failed to test Green environment"
+        return 1
+    fi
+
+    success "Validation tests completed successfully"
+}
