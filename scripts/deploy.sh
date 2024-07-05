@@ -726,3 +726,78 @@ run_validation_tests() {
 
     success "Validation tests completed successfully"
 }
+
+# Main deployment process
+main() {
+    info "Starting Advanced API Gateway Deployment..."
+    
+    # Initialize logging
+    echo "=== Deployment started at $(date) ===" > "${LOG_FILE}"
+    
+    # Parse arguments
+    parse_args "$@"
+    
+    # Show deployment summary
+    if [[ "${AUTO_APPROVE}" != "true" ]]; then
+        echo
+        echo "=== Deployment Summary ==="
+        echo "Canary Percentage: ${CANARY_PERCENTAGE}%"
+        echo "Traffic Steps: ${TRAFFIC_STEPS}"
+        echo "Monitoring Interval: ${MONITORING_INTERVAL}s"
+        echo "AWS Region: ${AWS_REGION}"
+        echo "Dry Run: ${DRY_RUN}"
+        echo "Skip Tests: ${SKIP_TESTS}"
+        echo
+        
+        if [[ "${DRY_RUN}" != "true" ]]; then
+            read -p "Do you want to proceed with deployment? (y/N): " -n 1 -r
+            echo
+            if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+                info "Deployment cancelled by user"
+                exit 0
+            fi
+        fi
+    fi
+
+    # Execute deployment steps
+    check_prerequisites
+    generate_identifiers
+    create_iam_role
+    create_lambda_functions
+    create_api_gateway
+    create_stages
+    setup_monitoring
+    implement_canary_deployment
+    run_validation_tests
+    
+    if [[ "${DRY_RUN}" != "true" ]]; then
+        automated_traffic_shifting
+        promote_to_production
+    fi
+
+    # Final success message
+    echo
+    success "🎉 Advanced API Gateway deployment completed successfully!"
+    echo
+    echo "=== Deployment Results ==="
+    echo "API Endpoint: ${API_ENDPOINT}"
+    echo "Production URL: ${API_ENDPOINT}/production/hello"
+    echo "Staging URL: ${API_ENDPOINT}/staging/hello"
+    echo "State File: ${STATE_FILE}"
+    echo "Log File: ${LOG_FILE}"
+    echo
+    echo "Next steps:"
+    echo "1. Test your API endpoints"
+    echo "2. Monitor CloudWatch metrics and alarms"
+    echo "3. Review deployment logs"
+    echo "4. Run ./destroy.sh when finished testing"
+    echo
+    
+    log "Deployment completed successfully"
+}
+
+# Trap to handle script interruption
+trap 'error "Deployment interrupted"; exit 1' INT TERM
+
+# Run main function
+main "$@"
