@@ -122,3 +122,171 @@ parse_args() {
         set +e
     fi
 }
+
+# Load deployment state
+load_state() {
+    if [[ ! -f "${STATE_FILE}" ]]; then
+        error "State file not found: ${STATE_FILE}"
+        error "Cannot proceed with destruction without deployment state"
+        exit 1
+    fi
+
+    info "Loading deployment state from ${STATE_FILE}"
+    source "${STATE_FILE}"
+
+    # Verify required variables
+    if [[ -z "${API_ID:-}" ]] || [[ -z "${AWS_REGION:-}" ]]; then
+        error "Invalid state file - missing required variables"
+        exit 1
+    fi
+
+    # Use region from state file if not provided
+    if [[ -z "${AWS_REGION}" ]]; then
+        AWS_REGION="${AWS_REGION}"
+    fi
+
+    info "Loaded state for API: ${API_NAME} (${API_ID})"
+}
+
+# Check prerequisites
+check_prerequisites() {
+    info "Checking prerequisites..."
+
+    # Check AWS CLI
+    if ! command -v aws &> /dev/null; then
+        error "AWS CLI is not installed or not in PATH"
+        exit 1
+    fi
+
+    # Set AWS profile if specified
+    if [[ -n "${AWS_PROFILE}" ]]; then
+        export AWS_PROFILE="${AWS_PROFILE}"
+        info "Using AWS profile: ${AWS_PROFILE}"
+    fi
+
+    # Set AWS region
+    export AWS_DEFAULT_REGION="${AWS_REGION}"
+    info "Using AWS region: ${AWS_REGION}"
+
+    # Check AWS credentials
+    if ! aws sts get-caller-identity &> /dev/null; then
+        error "AWS credentials not configured or invalid"
+        exit 1
+    fi
+
+    success "Prerequisites check completed"
+}
+
+# Resource existence checker
+resource_exists() {
+    local resource_type="$1"
+    local resource_id="$2"
+    
+    case "${resource_type}" in
+        "api-gateway")
+            aws apigateway get-rest-api --rest-api-id "${resource_id}" &> /dev/null
+            ;;
+        "lambda")
+            aws lambda get-function --function-name "${resource_id}" &> /dev/null
+            ;;
+        "iam-role")
+            aws iam get-role --role-name "${resource_id}" &> /dev/null
+            ;;
+        "cloudwatch-alarm")
+            aws cloudwatch describe-alarms --alarm-names "${resource_id}" --query 'MetricAlarms[0]' --output text &> /dev/null
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+# Delete CloudWatch alarms
+delete_cloudwatch_alarms() {
+    info "Deleting CloudWatch alarms..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would delete CloudWatch alarms"
+        return 0
+    fi
+
+    local alarm_names=(
+        "${API_NAME}-4xx-errors"
+        "${API_NAME}-5xx-errors" 
+        "${API_NAME}-high-latency"
+    )
+
+    local existing_alarms=()
+    
+    # Check which alarms exist
+    for alarm in "${alarm_names[@]}"; do
+        if resource_exists "cloudwatch-alarm" "${alarm}"; then
+            existing_alarms+=("${alarm}")
+        fi
+    done
+
+    if [[ ${#existing_alarms[@]} -eq 0 ]]; then
+        info "No CloudWatch alarms found to delete"
+        return 0
+    fi
+
+    # Delete existing alarms
+    if ! aws cloudwatch delete-alarms --alarm-names "${existing_alarms[@]}"; then
+        error "Failed to delete CloudWatch alarms"
+        [[ "${PARTIAL}" != "true" ]] && return 1
+    fi
+
+    success "Deleted CloudWatch alarms: ${existing_alarms[*]}"
+}
+
+# Delete API Gateway
+delete_api_gateway() {
+    info "Deleting API Gateway..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would delete API Gateway: ${API_ID}"
+        return 0
+    fi
+
+    if ! resource_exists "api-gateway" "${API_ID}"; then
+        info "API Gateway ${API_ID} not found - may have been deleted already"
+        return 0
+    fi
+
+    # Delete API Gateway (this automatically deletes stages, deployments, and resources)
+    if ! aws apigateway delete-rest-api --rest-api-id "${API_ID}"; then
+        error "Failed to delete API Gateway: ${API_ID}"
+        [[ "${PARTIAL}" != "true" ]] && return 1
+    fi
+
+    success "Deleted API Gateway: ${API_ID}"
+}
+
+# Delete Lambda functions
+delete_lambda_functions() {
+    info "Deleting Lambda functions..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would delete Lambda functions: ${BLUE_FUNCTION_NAME}, ${GREEN_FUNCTION_NAME}"
+        return 0
+    fi
+
+    local functions=("${BLUE_FUNCTION_NAME}" "${GREEN_FUNCTION_NAME}")
+    
+    for func in "${functions[@]}"; do
+        if [[ -z "${func}" ]]; then
+            continue
+        fi
+
+        if resource_exists "lambda" "${func}"; then
+            if ! aws lambda delete-function --function-name "${func}"; then
+                error "Failed to delete Lambda function: ${func}"
+                [[ "${PARTIAL}" != "true" ]] && return 1
+            else
+                success "Deleted Lambda function: ${func}"
+            fi
+        else
+            info "Lambda function ${func} not found - may have been deleted already"
+        fi
+    done
+}
