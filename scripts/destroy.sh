@@ -290,3 +290,164 @@ delete_lambda_functions() {
         fi
     done
 }
+
+# Delete CloudWatch log groups
+delete_log_groups() {
+    if [[ "${KEEP_LOGS}" == "true" ]]; then
+        info "Keeping CloudWatch log groups as requested"
+        return 0
+    fi
+
+    info "Deleting CloudWatch log groups..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would delete CloudWatch log groups for Lambda functions"
+        return 0
+    fi
+
+    local log_groups=(
+        "/aws/lambda/${BLUE_FUNCTION_NAME}"
+        "/aws/lambda/${GREEN_FUNCTION_NAME}"
+        "/aws/apigateway/${API_NAME}"
+    )
+
+    for log_group in "${log_groups[@]}"; do
+        if [[ -z "${log_group}" ]]; then
+            continue
+        fi
+
+        # Check if log group exists
+        if aws logs describe-log-groups --log-group-name-prefix "${log_group}" --query 'logGroups[0]' --output text &> /dev/null; then
+            if ! aws logs delete-log-group --log-group-name "${log_group}"; then
+                warning "Failed to delete log group: ${log_group}"
+                # Don't fail for log groups as they're not critical
+            else
+                success "Deleted log group: ${log_group}"
+            fi
+        fi
+    done
+}
+
+# Delete IAM role
+delete_iam_role() {
+    info "Deleting IAM role..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would delete IAM role: ${LAMBDA_ROLE_NAME}"
+        return 0
+    fi
+
+    if [[ -z "${LAMBDA_ROLE_NAME}" ]]; then
+        warning "Lambda role name not found in state file"
+        return 0
+    fi
+
+    if ! resource_exists "iam-role" "${LAMBDA_ROLE_NAME}"; then
+        info "IAM role ${LAMBDA_ROLE_NAME} not found - may have been deleted already"
+        return 0
+    fi
+
+    # Detach policies from role
+    local attached_policies
+    attached_policies=$(aws iam list-attached-role-policies --role-name "${LAMBDA_ROLE_NAME}" --query 'AttachedPolicies[].PolicyArn' --output text 2>/dev/null || echo "")
+    
+    if [[ -n "${attached_policies}" ]]; then
+        for policy_arn in ${attached_policies}; do
+            if ! aws iam detach-role-policy --role-name "${LAMBDA_ROLE_NAME}" --policy-arn "${policy_arn}"; then
+                error "Failed to detach policy ${policy_arn} from role ${LAMBDA_ROLE_NAME}"
+                [[ "${PARTIAL}" != "true" ]] && return 1
+            fi
+        done
+    fi
+
+    # Delete the role
+    if ! aws iam delete-role --role-name "${LAMBDA_ROLE_NAME}"; then
+        error "Failed to delete IAM role: ${LAMBDA_ROLE_NAME}"
+        [[ "${PARTIAL}" != "true" ]] && return 1
+    fi
+
+    success "Deleted IAM role: ${LAMBDA_ROLE_NAME}"
+}
+
+# Clean up local files
+cleanup_local_files() {
+    info "Cleaning up local files..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would clean up local files"
+        return 0
+    fi
+
+    local files_to_remove=(
+        "${SCRIPT_DIR}/blue-function.py"
+        "${SCRIPT_DIR}/green-function.py"
+        "${SCRIPT_DIR}/blue-function.zip"
+        "${SCRIPT_DIR}/green-function.zip"
+    )
+
+    for file in "${files_to_remove[@]}"; do
+        if [[ -f "${file}" ]]; then
+            rm -f "${file}"
+            success "Removed local file: $(basename "${file}")"
+        fi
+    done
+}
+
+# Clean up state file
+cleanup_state_file() {
+    info "Cleaning up state file..."
+
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        info "[DRY RUN] Would remove state file: ${STATE_FILE}"
+        return 0
+    fi
+
+    if [[ -f "${STATE_FILE}" ]]; then
+        # Create backup of state file
+        cp "${STATE_FILE}" "${STATE_FILE}.backup.$(date +%Y%m%d_%H%M%S)"
+        rm -f "${STATE_FILE}"
+        success "Removed state file (backup created)"
+    fi
+}
+
+# Display resource summary
+display_summary() {
+    info "=== Destruction Summary ==="
+    
+    if [[ -f "${STATE_FILE}" ]]; then
+        source "${STATE_FILE}" 2>/dev/null || true
+        echo "API Gateway: ${API_ID:-N/A}"
+        echo "Blue Lambda: ${BLUE_FUNCTION_NAME:-N/A}"
+        echo "Green Lambda: ${GREEN_FUNCTION_NAME:-N/A}"
+        echo "IAM Role: ${LAMBDA_ROLE_NAME:-N/A}"
+        echo "Region: ${AWS_REGION:-N/A}"
+    else
+        echo "No state file found"
+    fi
+    
+    echo "Dry Run: ${DRY_RUN}"
+    echo "Force: ${FORCE}"
+    echo "Keep Logs: ${KEEP_LOGS}"
+    echo "Partial: ${PARTIAL}"
+    echo
+}
+
+# Confirm destruction
+confirm_destruction() {
+    if [[ "${FORCE}" == "true" ]] || [[ "${DRY_RUN}" == "true" ]]; then
+        return 0
+    fi
+
+    echo
+    warning "⚠️  This will permanently delete all resources created by the deployment!"
+    echo
+    display_summary
+    
+    read -p "Are you sure you want to proceed? Type 'DELETE' to confirm: " -r
+    echo
+    
+    if [[ "${REPLY}" != "DELETE" ]]; then
+        info "Destruction cancelled by user"
+        exit 0
+    fi
+}
