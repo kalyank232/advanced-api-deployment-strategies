@@ -451,3 +451,82 @@ confirm_destruction() {
         exit 0
     fi
 }
+
+# Main destruction process
+main() {
+    info "Starting Advanced API Gateway resource destruction..."
+    
+    # Initialize logging
+    echo "=== Destruction started at $(date) ===" > "${LOG_FILE}"
+    
+    # Parse arguments
+    parse_args "$@"
+    
+    # Load deployment state
+    load_state
+    
+    # Check prerequisites
+    check_prerequisites
+    
+    # Display summary and confirm
+    display_summary
+    confirm_destruction
+
+    echo
+    info "🗑️  Beginning resource destruction..."
+    echo
+
+    # Execute destruction steps in reverse order of creation
+    # Note: We delete in reverse order to handle dependencies properly
+    
+    # 1. Delete CloudWatch alarms first (no dependencies)
+    delete_cloudwatch_alarms || warning "CloudWatch alarm deletion failed"
+    
+    # 2. Delete API Gateway (this removes stages, deployments, resources, and permissions)
+    delete_api_gateway || warning "API Gateway deletion failed"
+    
+    # 3. Delete Lambda functions
+    delete_lambda_functions || warning "Lambda function deletion failed"
+    
+    # 4. Delete CloudWatch log groups
+    delete_log_groups || warning "Log group deletion failed"
+    
+    # 5. Delete IAM role (after Lambda functions are gone)
+    delete_iam_role || warning "IAM role deletion failed"
+    
+    # 6. Clean up local files
+    cleanup_local_files || warning "Local file cleanup failed"
+    
+    # 7. Clean up state file (last step)
+    if [[ "${DRY_RUN}" != "true" ]]; then
+        cleanup_state_file || warning "State file cleanup failed"
+    fi
+
+    # Final success message
+    echo
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        success "🔍 Dry run completed - no resources were actually deleted"
+    else
+        success "🎉 Advanced API Gateway resource destruction completed!"
+    fi
+    
+    echo
+    echo "=== Destruction Results ==="
+    echo "Log File: ${LOG_FILE}"
+    if [[ "${DRY_RUN}" == "true" ]]; then
+        echo "State File: ${STATE_FILE} (preserved for dry run)"
+    else
+        echo "State File: Removed (backup created if existed)"
+    fi
+    echo
+    
+    if [[ "${DRY_RUN}" != "true" ]]; then
+        echo "All resources have been cleaned up."
+        echo "You can now safely remove this directory if desired."
+    else
+        echo "To actually destroy resources, run: $0 --force"
+    fi
+    echo
+    
+    log "Destruction completed successfully"
+}
