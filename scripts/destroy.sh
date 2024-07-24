@@ -530,3 +530,18 @@ main() {
     
     log "Destruction completed successfully"
 }
+
+# Error handling for script interruption
+handle_interrupt() {
+    echo
+    error "🛑 Destruction interrupted by user"
+    warning "Some resources may still exist and incur charges"
+    warning "Run the script again to complete cleanup"
+    exit 1
+}
+
+# Trap to handle script interruption
+trap 'handle_interrupt' INT TERM
+
+# Run main function
+main "$@"
