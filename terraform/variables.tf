@@ -26,3 +26,47 @@ variable "default_tags" {
     ManagedBy   = "terraform"
   }
 }
+
+# API Gateway Configuration
+variable "api_name" {
+  description = "Name of the API Gateway"
+  type        = string
+  default     = "advanced-deployment-api"
+}
+
+variable "api_description" {
+  description = "Description of the API Gateway"
+  type        = string
+  default     = "Advanced deployment patterns demo API"
+}
+
+variable "api_stage_name" {
+  description = "Name of the API Gateway production stage"
+  type        = string
+  default     = "production"
+}
+
+variable "api_staging_stage_name" {
+  description = "Name of the API Gateway staging stage"
+  type        = string
+  default     = "staging"
+}
+
+# Lambda Configuration
+variable "lambda_runtime" {
+  description = "Runtime for Lambda functions"
+  type        = string
+  default     = "python3.9"
+}
+
+variable "lambda_timeout" {
+  description = "Timeout for Lambda functions in seconds"
+  type        = number
+  default     = 30
+}
+
+variable "lambda_memory_size" {
+  description = "Memory size for Lambda functions in MB"
+  type        = number
+  default     = 128
+}
