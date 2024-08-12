@@ -169,3 +169,16 @@ variable "api_throttle_burst_limit" {
   type        = number
   default     = 2000
 }
+
+# Custom Domain Configuration (optional)
+variable "custom_domain_name" {
+  description = "Custom domain name for the API (optional)"
+  type        = string
+  default     = null
+}
+
+variable "certificate_arn" {
+  description = "ARN of the SSL certificate for custom domain (required if custom_domain_name is set)"
+  type        = string
+  default     = null
+}
