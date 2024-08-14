@@ -182,3 +182,27 @@ variable "certificate_arn" {
   type        = string
   default     = null
 }
+
+# Route 53 Configuration (optional)
+variable "route53_hosted_zone_id" {
+  description = "Route 53 hosted zone ID for custom domain (optional)"
+  type        = string
+  default     = null
+}
+
+# Lambda Layer Configuration (optional)
+variable "lambda_layer_arn" {
+  description = "ARN of Lambda layer to attach to functions (optional)"
+  type        = string
+  default     = null
+}
+
+# VPC Configuration (optional)
+variable "vpc_config" {
+  description = "VPC configuration for Lambda functions"
+  type = object({
+    subnet_ids         = list(string)
+    security_group_ids = list(string)
+  })
+  default = null
+}
