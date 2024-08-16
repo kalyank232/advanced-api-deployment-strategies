@@ -206,3 +206,17 @@ variable "vpc_config" {
   })
   default = null
 }
+
+# Dead Letter Queue Configuration
+variable "enable_dlq" {
+  description = "Enable Dead Letter Queue for Lambda functions"
+  type        = bool
+  default     = true
+}
+
+# Reserved Concurrency Configuration
+variable "lambda_reserved_concurrency" {
+  description = "Reserved concurrency for Lambda functions"
+  type        = number
+  default     = 10
+}
