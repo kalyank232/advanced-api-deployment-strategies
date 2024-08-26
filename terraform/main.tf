@@ -44,3 +44,45 @@ resource "aws_iam_role" "lambda_execution_role" {
 
   tags = local.common_tags
 }
+
+# Attach basic execution policy to Lambda role
+resource "aws_iam_role_policy_attachment" "lambda_basic_execution" {
+  role       = aws_iam_role.lambda_execution_role.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+# Additional IAM policy for Lambda functions (X-Ray, VPC, etc.)
+resource "aws_iam_role_policy" "lambda_additional_permissions" {
+  name = "lambda-additional-permissions-${local.resource_suffix}"
+  role = aws_iam_role.lambda_execution_role.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "xray:PutTraceSegments",
+          "xray:PutTelemetryRecords"
+        ]
+        Resource = "*"
+      },
+      {
+        Effect = "Allow"
+        Action = [
+          "logs:CreateLogGroup",
+          "logs:CreateLogStream",
+          "logs:PutLogEvents"
+        ]
+        Resource = "arn:aws:logs:*:*:*"
+      }
+    ]
+  })
+}
+
+# VPC permissions for Lambda (if VPC config is provided)
+resource "aws_iam_role_policy_attachment" "lambda_vpc_execution" {
+  count      = var.vpc_config != null ? 1 : 0
+  role       = aws_iam_role.lambda_execution_role.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+}
