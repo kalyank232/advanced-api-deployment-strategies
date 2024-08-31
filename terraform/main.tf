@@ -537,3 +537,128 @@ resource "aws_cloudwatch_metric_alarm" "api_4xx_errors" {
   
   tags = local.common_tags
 }
+
+# CloudWatch Alarm for 5XX Errors
+resource "aws_cloudwatch_metric_alarm" "api_5xx_errors" {
+  alarm_name          = "${local.api_name}-5xx-errors"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "5XXError"
+  namespace           = "AWS/ApiGateway"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = var.error_rate_threshold
+  alarm_description   = "This metric monitors 5XX errors for API Gateway"
+  alarm_actions       = []
+
+  dimensions = {
+    ApiName = aws_api_gateway_rest_api.advanced_deployment_api.name
+    Stage   = aws_api_gateway_stage.production_stage.stage_name
+  }
+
+  treat_missing_data = "notBreaching"
+  
+  tags = local.common_tags
+}
+
+# CloudWatch Alarm for High Latency
+resource "aws_cloudwatch_metric_alarm" "api_high_latency" {
+  alarm_name          = "${local.api_name}-high-latency"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = var.alarm_evaluation_periods
+  metric_name         = "Latency"
+  namespace           = "AWS/ApiGateway"
+  period              = 300
+  statistic           = "Average"
+  threshold           = var.latency_threshold
+  alarm_description   = "This metric monitors API Gateway latency"
+  alarm_actions       = []
+
+  dimensions = {
+    ApiName = aws_api_gateway_rest_api.advanced_deployment_api.name
+    Stage   = aws_api_gateway_stage.production_stage.stage_name
+  }
+
+  treat_missing_data = "notBreaching"
+  
+  tags = local.common_tags
+}
+
+# CloudWatch Alarm for Lambda Blue Function Errors
+resource "aws_cloudwatch_metric_alarm" "blue_lambda_errors" {
+  alarm_name          = "${local.blue_function_name}-errors"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = var.alarm_evaluation_periods
+  metric_name         = "Errors"
+  namespace           = "AWS/Lambda"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = var.error_rate_threshold
+  alarm_description   = "This metric monitors Blue Lambda function errors"
+  alarm_actions       = []
+
+  dimensions = {
+    FunctionName = aws_lambda_function.blue_function.function_name
+  }
+
+  treat_missing_data = "notBreaching"
+  
+  tags = local.common_tags
+}
+
+# CloudWatch Alarm for Lambda Green Function Errors
+resource "aws_cloudwatch_metric_alarm" "green_lambda_errors" {
+  alarm_name          = "${local.green_function_name}-errors"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = var.alarm_evaluation_periods
+  metric_name         = "Errors"
+  namespace           = "AWS/Lambda"
+  period              = 300
+  statistic           = "Sum"
+  threshold           = var.error_rate_threshold
+  alarm_description   = "This metric monitors Green Lambda function errors"
+  alarm_actions       = []
+
+  dimensions = {
+    FunctionName = aws_lambda_function.green_function.function_name
+  }
+
+  treat_missing_data = "notBreaching"
+  
+  tags = local.common_tags
+}
+
+# Custom Domain Name (if provided)
+resource "aws_api_gateway_domain_name" "custom_domain" {
+  count           = var.custom_domain_name != null ? 1 : 0
+  domain_name     = var.custom_domain_name
+  certificate_arn = var.certificate_arn
+
+  endpoint_configuration {
+    types = ["REGIONAL"]
+  }
+
+  tags = local.common_tags
+}
+
+# API Gateway Base Path Mapping for Custom Domain
+resource "aws_api_gateway_base_path_mapping" "custom_domain_mapping" {
+  count       = var.custom_domain_name != null ? 1 : 0
+  api_id      = aws_api_gateway_rest_api.advanced_deployment_api.id
+  stage_name  = aws_api_gateway_stage.production_stage.stage_name
+  domain_name = aws_api_gateway_domain_name.custom_domain[0].domain_name
+}
+
+# Route 53 Record for Custom Domain (if provided)
+resource "aws_route53_record" "custom_domain_record" {
+  count   = var.custom_domain_name != null && var.route53_hosted_zone_id != null ? 1 : 0
+  zone_id = var.route53_hosted_zone_id
+  name    = var.custom_domain_name
+  type    = "A"
+
+  alias {
+    name                   = aws_api_gateway_domain_name.custom_domain[0].regional_domain_name
+    zone_id                = aws_api_gateway_domain_name.custom_domain[0].regional_zone_id
+    evaluate_target_health = false
+  }
+}
