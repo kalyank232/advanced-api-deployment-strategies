@@ -129,3 +129,4 @@ output "green_lambda_errors_alarm_name" {
   description = "Name of the Green Lambda function errors alarm"
   value       = aws_cloudwatch_metric_alarm.green_lambda_errors.alarm_name
 }
+
