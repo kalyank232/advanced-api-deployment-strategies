@@ -1,0 +1,2 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'Advanced API Gateway Deployment Strategies with Blue-Green and Canary Patterns - Infrastructure as Code for enterprise-grade API deployments with automated traffic shifting and monitoring'
