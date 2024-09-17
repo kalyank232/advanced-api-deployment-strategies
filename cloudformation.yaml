@@ -1,2 +1,35 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Description: 'Advanced API Gateway Deployment Strategies with Blue-Green and Canary Patterns - Infrastructure as Code for enterprise-grade API deployments with automated traffic shifting and monitoring'
+
+Parameters:
+  # Environment Configuration
+  Environment:
+    Type: String
+    Default: 'dev'
+    AllowedValues:
+      - dev
+      - staging
+      - production
+    Description: 'Environment for deployment (dev, staging, production)'
+  
+  # API Configuration
+  ApiName:
+    Type: String
+    Default: 'advanced-deployment-api'
+    Description: 'Name for the API Gateway REST API'
+    MinLength: 1
+    MaxLength: 255
+    AllowedPattern: '^[a-zA-Z][a-zA-Z0-9-]*$'
+    ConstraintDescription: 'Must begin with a letter and contain only alphanumeric characters and hyphens'
+  
+  # Lambda Configuration
+  BlueLambdaVersion:
+    Type: String
+    Default: 'v1.0.0'
+    Description: 'Version identifier for the Blue Lambda function'
+  
+  GreenLambdaVersion:
+    Type: String
+    Default: 'v2.0.0'
+    Description: 'Version identifier for the Green Lambda function'
+  
