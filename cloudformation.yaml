@@ -33,3 +33,66 @@ Parameters:
     Default: 'v2.0.0'
     Description: 'Version identifier for the Green Lambda function'
   
+  # Deployment Configuration
+  InitialCanaryTrafficPercent:
+    Type: Number
+    Default: 10
+    MinValue: 0
+    MaxValue: 100
+    Description: 'Initial percentage of traffic to route to canary deployment (0-100)'
+  
+  # Monitoring Configuration
+  ErrorThreshold4XX:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    MaxValue: 1000
+    Description: 'Threshold for 4XX error alarm (number of errors in evaluation period)'
+  
+  ErrorThreshold5XX:
+    Type: Number
+    Default: 5
+    MinValue: 1
+    MaxValue: 1000
+    Description: 'Threshold for 5XX error alarm (number of errors in evaluation period)'
+  
+  LatencyThreshold:
+    Type: Number
+    Default: 5000
+    MinValue: 100
+    MaxValue: 30000
+    Description: 'Threshold for latency alarm in milliseconds'
+  
+  # Throttling Configuration
+  ThrottleRateLimit:
+    Type: Number
+    Default: 1000
+    MinValue: 1
+    MaxValue: 10000
+    Description: 'API Gateway throttling rate limit (requests per second)'
+  
+  ThrottleBurstLimit:
+    Type: Number
+    Default: 2000
+    MinValue: 1
+    MaxValue: 10000
+    Description: 'API Gateway throttling burst limit (requests)'
+  
+  # Notification Configuration
+  NotificationEmail:
+    Type: String
+    Default: ''
+    Description: 'Email address for alarm notifications (optional)'
+    AllowedPattern: '^$|^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$'
+    ConstraintDescription: 'Must be a valid email address or empty'
+
+Conditions:
+  # Condition to determine if we should create SNS notifications
+  CreateNotifications: !Not [!Equals [!Ref NotificationEmail, '']]
+  
+  # Condition for production environment specific configurations
+  IsProduction: !Equals [!Ref Environment, 'production']
+  
+  # Condition for enabling canary deployment
+  EnableCanary: !Not [!Equals [!Ref InitialCanaryTrafficPercent, 0]]
+
