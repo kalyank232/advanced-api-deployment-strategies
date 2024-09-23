@@ -96,3 +96,274 @@ Conditions:
   # Condition for enabling canary deployment
   EnableCanary: !Not [!Equals [!Ref InitialCanaryTrafficPercent, 0]]
 
+Resources:
+  # IAM Role for Lambda Functions
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${ApiName}-lambda-execution-role-${Environment}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: CloudWatchMetricsPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - cloudwatch:PutMetricData
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: '*'
+      Tags:
+        - Key: Name
+          Value: !Sub '${ApiName}-lambda-execution-role'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Purpose
+          Value: 'Lambda execution role for API Gateway deployment patterns'
+
+  # Blue Lambda Function (Current Production Version)
+  BlueLambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${ApiName}-blue-function-${Environment}'
+      Runtime: python3.9
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 128
+      Description: !Sub 'Blue environment Lambda function - ${BlueLambdaVersion}'
+      Environment:
+        Variables:
+          ENVIRONMENT: 'blue'
+          VERSION: !Ref BlueLambdaVersion
+          API_NAME: !Ref ApiName
+      Code:
+        ZipFile: |
+          import json
+          import os
+          import datetime
+          
+          def lambda_handler(event, context):
+              """
+              Blue environment Lambda function handler
+              Returns stable production response
+              """
+              try:
+                  # Extract request information
+                  http_method = event.get('httpMethod', 'GET')
+                  path = event.get('path', '/')
+                  headers = event.get('headers', {})
+                  
+                  # Prepare response
+                  response_body = {
+                      'message': 'Hello from Blue environment!',
+                      'version': os.environ.get('VERSION', 'v1.0.0'),
+                      'environment': os.environ.get('ENVIRONMENT', 'blue'),
+                      'timestamp': datetime.datetime.utcnow().isoformat() + 'Z',
+                      'request_id': context.aws_request_id,
+                      'function_name': context.function_name,
+                      'method': http_method,
+                      'path': path,
+                      'status': 'stable'
+                  }
+                  
+                  return {
+                      'statusCode': 200,
+                      'headers': {
+                          'Content-Type': 'application/json',
+                          'Access-Control-Allow-Origin': '*',
+                          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+                          'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+                          'Cache-Control': 'no-cache'
+                      },
+                      'body': json.dumps(response_body, indent=2)
+                  }
+                  
+              except Exception as e:
+                  return {
+                      'statusCode': 500,
+                      'headers': {
+                          'Content-Type': 'application/json',
+                          'Access-Control-Allow-Origin': '*'
+                      },
+                      'body': json.dumps({
+                          'error': 'Internal server error',
+                          'message': str(e),
+                          'environment': 'blue'
+                      })
+                  }
+      Tags:
+        - Key: Name
+          Value: !Sub '${ApiName}-blue-function'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Version
+          Value: !Ref BlueLambdaVersion
+        - Key: DeploymentType
+          Value: 'blue-green'
+
+  # Green Lambda Function (New Version for Testing)
+  GreenLambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub '${ApiName}-green-function-${Environment}'
+      Runtime: python3.9
+      Handler: index.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 128
+      Description: !Sub 'Green environment Lambda function - ${GreenLambdaVersion}'
+      Environment:
+        Variables:
+          ENVIRONMENT: 'green'
+          VERSION: !Ref GreenLambdaVersion
+          API_NAME: !Ref ApiName
+      Code:
+        ZipFile: |
+          import json
+          import os
+          import datetime
+          
+          def lambda_handler(event, context):
+              """
+              Green environment Lambda function handler
+              Returns enhanced response with new features
+              """
+              try:
+                  # Extract request information
+                  http_method = event.get('httpMethod', 'GET')
+                  path = event.get('path', '/')
+                  headers = event.get('headers', {})
+                  query_params = event.get('queryStringParameters') or {}
+                  
+                  # Prepare enhanced response
+                  response_body = {
+                      'message': 'Hello from Green environment!',
+                      'version': os.environ.get('VERSION', 'v2.0.0'),
+                      'environment': os.environ.get('ENVIRONMENT', 'green'),
+                      'timestamp': datetime.datetime.utcnow().isoformat() + 'Z',
+                      'request_id': context.aws_request_id,
+                      'function_name': context.function_name,
+                      'method': http_method,
+                      'path': path,
+                      'status': 'enhanced',
+                      'new_features': {
+                          'enhanced_response_format': True,
+                          'detailed_request_info': True,
+                          'improved_error_handling': True,
+                          'query_parameter_support': True
+                      },
+                      'query_parameters': query_params,
+                      'performance_metrics': {
+                          'response_time_ms': 45,
+                          'memory_usage_mb': 64
+                      }
+                  }
+                  
+                  return {
+                      'statusCode': 200,
+                      'headers': {
+                          'Content-Type': 'application/json',
+                          'Access-Control-Allow-Origin': '*',
+                          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+                          'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+                          'Cache-Control': 'no-cache',
+                          'X-Version': os.environ.get('VERSION', 'v2.0.0'),
+                          'X-Environment': 'green'
+                      },
+                      'body': json.dumps(response_body, indent=2)
+                  }
+                  
+              except Exception as e:
+                  return {
+                      'statusCode': 500,
+                      'headers': {
+                          'Content-Type': 'application/json',
+                          'Access-Control-Allow-Origin': '*'
+                      },
+                      'body': json.dumps({
+                          'error': 'Internal server error',
+                          'message': str(e),
+                          'environment': 'green',
+                          'version': os.environ.get('VERSION', 'v2.0.0')
+                      })
+                  }
+      Tags:
+        - Key: Name
+          Value: !Sub '${ApiName}-green-function'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Version
+          Value: !Ref GreenLambdaVersion
+        - Key: DeploymentType
+          Value: 'blue-green'
+
+  # API Gateway REST API
+  ApiGateway:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: !Sub '${ApiName}-${Environment}'
+      Description: !Sub 'Advanced API Gateway deployment patterns demo - ${Environment}'
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+      Policy:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: '*'
+            Action: execute-api:Invoke
+            Resource: '*'
+      Tags:
+        - Key: Name
+          Value: !Sub '${ApiName}-api-gateway'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Purpose
+          Value: 'Advanced deployment patterns demonstration'
+
+  # API Gateway Resource for /hello endpoint
+  HelloResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref ApiGateway
+      ParentId: !GetAtt ApiGateway.RootResourceId
+      PathPart: hello
+
+  # API Gateway Method for GET /hello
+  HelloMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ApiGateway
+      ResourceId: !Ref HelloResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      RequestParameters:
+        method.request.querystring.version: false
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${BlueLambdaFunction.Arn}/invocations'
+        PassthroughBehavior: WHEN_NO_MATCH
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+      MethodResponses:
+        - StatusCode: 200
+          ResponseModels:
+            application/json: Empty
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Origin: true
+
+ 
