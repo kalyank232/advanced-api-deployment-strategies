@@ -366,4 +366,388 @@ Resources:
           ResponseParameters:
             method.response.header.Access-Control-Allow-Origin: true
 
- 
+  # OPTIONS Method for CORS support
+  HelloOptionsMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref ApiGateway
+      ResourceId: !Ref HelloResource
+      HttpMethod: OPTIONS
+      AuthorizationType: NONE
+      Integration:
+        Type: MOCK
+        IntegrationHttpMethod: POST
+        RequestTemplates:
+          application/json: '{"statusCode": 200}'
+        IntegrationResponses:
+          - StatusCode: 200
+            ResponseParameters:
+              method.response.header.Access-Control-Allow-Headers: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+              method.response.header.Access-Control-Allow-Methods: "'GET,POST,OPTIONS'"
+              method.response.header.Access-Control-Allow-Origin: "'*'"
+      MethodResponses:
+        - StatusCode: 200
+          ResponseParameters:
+            method.response.header.Access-Control-Allow-Headers: true
+            method.response.header.Access-Control-Allow-Methods: true
+            method.response.header.Access-Control-Allow-Origin: true
+
+  # Lambda Permissions for API Gateway
+  BlueLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref BlueLambdaFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiGateway}/*/*'
+
+  GreenLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref GreenLambdaFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ApiGateway}/*/*'
+
+  # Production Stage (Blue Environment)
+  ProductionStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      RestApiId: !Ref ApiGateway
+      StageName: production
+      DeploymentId: !Ref ProductionDeployment
+      Description: 'Production stage with Blue environment'
+      CacheClusterEnabled: !If [IsProduction, true, false]
+      CacheClusterSize: !If [IsProduction, '0.5', !Ref 'AWS::NoValue']
+      TracingEnabled: true
+      MethodSettings:
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          LoggingLevel: INFO
+          DataTraceEnabled: true
+          MetricsEnabled: true
+          ThrottlingRateLimit: !Ref ThrottleRateLimit
+          ThrottlingBurstLimit: !Ref ThrottleBurstLimit
+          CachingEnabled: !If [IsProduction, true, false]
+          CacheTtlInSeconds: !If [IsProduction, 300, !Ref 'AWS::NoValue']
+      Variables:
+        environment: production
+        version: !Ref BlueLambdaVersion
+        deployment_type: blue-green
+      Tags:
+        - Key: Name
+          Value: !Sub '${ApiName}-production-stage'
+        - Key: Environment
+          Value: production
+        - Key: Version
+          Value: !Ref BlueLambdaVersion
+
+  # Staging Stage (Green Environment)
+  StagingStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      RestApiId: !Ref ApiGateway
+      StageName: staging
+      DeploymentId: !Ref StagingDeployment
+      Description: 'Staging stage with Green environment'
+      CacheClusterEnabled: false
+      TracingEnabled: true
+      MethodSettings:
+        - ResourcePath: '/*'
+          HttpMethod: '*'
+          LoggingLevel: INFO
+          DataTraceEnabled: true
+          MetricsEnabled: true
+          ThrottlingRateLimit: !Ref ThrottleRateLimit
+          ThrottlingBurstLimit: !Ref ThrottleBurstLimit
+      Variables:
+        environment: staging
+        version: !Ref GreenLambdaVersion
+        deployment_type: blue-green
+      Tags:
+        - Key: Name
+          Value: !Sub '${ApiName}-staging-stage'
+        - Key: Environment
+          Value: staging
+        - Key: Version
+          Value: !Ref GreenLambdaVersion
+
+  # Production Deployment (Blue)
+  ProductionDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - HelloMethod
+      - HelloOptionsMethod
+    Properties:
+      RestApiId: !Ref ApiGateway
+      Description: !Sub 'Blue environment deployment - ${BlueLambdaVersion}'
+
+  # Staging Deployment (Green)
+  StagingDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - HelloMethod
+      - HelloOptionsMethod
+    Properties:
+      RestApiId: !Ref ApiGateway
+      Description: !Sub 'Green environment deployment - ${GreenLambdaVersion}'
+
+  # CloudWatch Log Group for API Gateway
+  ApiGatewayLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/apigateway/${ApiName}-${Environment}'
+      RetentionInDays: !If [IsProduction, 30, 7]
+      Tags:
+        - Key: Name
+          Value: !Sub '${ApiName}-api-gateway-logs'
+        - Key: Environment
+          Value: !Ref Environment
+
+  # SNS Topic for Notifications (Optional)
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Condition: CreateNotifications
+    Properties:
+      TopicName: !Sub '${ApiName}-deployment-notifications-${Environment}'
+      DisplayName: !Sub '${ApiName} Deployment Notifications'
+      Tags:
+        - Key: Name
+          Value: !Sub '${ApiName}-notifications'
+        - Key: Environment
+          Value: !Ref Environment
+
+  # SNS Subscription for Email Notifications
+  NotificationSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: CreateNotifications
+    Properties:
+      Protocol: email
+      TopicArn: !Ref NotificationTopic
+      Endpoint: !Ref NotificationEmail
+
+  # CloudWatch Alarms for Monitoring
+  # 4XX Error Alarm
+  FourXXErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ApiName}-4xx-errors-${Environment}'
+      AlarmDescription: !Sub '4XX errors for ${ApiName} API Gateway'
+      MetricName: 4XXError
+      Namespace: AWS/ApiGateway
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: !Ref ErrorThreshold4XX
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub '${ApiName}-${Environment}'
+        - Name: Stage
+          Value: production
+      AlarmActions:
+        - !If [CreateNotifications, !Ref NotificationTopic, !Ref 'AWS::NoValue']
+      Tags:
+        - Key: Name
+          Value: !Sub '${ApiName}-4xx-alarm'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: AlarmType
+          Value: 'client-error'
+
+  # 5XX Error Alarm
+  FiveXXErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ApiName}-5xx-errors-${Environment}'
+      AlarmDescription: !Sub '5XX errors for ${ApiName} API Gateway'
+      MetricName: 5XXError
+      Namespace: AWS/ApiGateway
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: !Ref ErrorThreshold5XX
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub '${ApiName}-${Environment}'
+        - Name: Stage
+          Value: production
+      AlarmActions:
+        - !If [CreateNotifications, !Ref NotificationTopic, !Ref 'AWS::NoValue']
+      Tags:
+        - Key: Name
+          Value: !Sub '${ApiName}-5xx-alarm'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: AlarmType
+          Value: 'server-error'
+
+  # High Latency Alarm
+  HighLatencyAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ApiName}-high-latency-${Environment}'
+      AlarmDescription: !Sub 'High latency for ${ApiName} API Gateway'
+      MetricName: Latency
+      Namespace: AWS/ApiGateway
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 2
+      Threshold: !Ref LatencyThreshold
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - Name: ApiName
+          Value: !Sub '${ApiName}-${Environment}'
+        - Name: Stage
+          Value: production
+      AlarmActions:
+        - !If [CreateNotifications, !Ref NotificationTopic, !Ref 'AWS::NoValue']
+      Tags:
+        - Key: Name
+          Value: !Sub '${ApiName}-latency-alarm'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: AlarmType
+          Value: 'performance'
+
+  # Lambda Function Error Alarms
+  BlueLambdaErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ApiName}-blue-lambda-errors-${Environment}'
+      AlarmDescription: !Sub 'Errors in Blue Lambda function for ${ApiName}'
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref BlueLambdaFunction
+      AlarmActions:
+        - !If [CreateNotifications, !Ref NotificationTopic, !Ref 'AWS::NoValue']
+      Tags:
+        - Key: Name
+          Value: !Sub '${ApiName}-blue-lambda-error-alarm'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: AlarmType
+          Value: 'lambda-error'
+
+  GreenLambdaErrorAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${ApiName}-green-lambda-errors-${Environment}'
+      AlarmDescription: !Sub 'Errors in Green Lambda function for ${ApiName}'
+      MetricName: Errors
+      Namespace: AWS/Lambda
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 5
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      Dimensions:
+        - Name: FunctionName
+          Value: !Ref GreenLambdaFunction
+      AlarmActions:
+        - !If [CreateNotifications, !Ref NotificationTopic, !Ref 'AWS::NoValue']
+      Tags:
+        - Key: Name
+          Value: !Sub '${ApiName}-green-lambda-error-alarm'
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: AlarmType
+          Value: 'lambda-error'
+
+  # CloudWatch Dashboard for Monitoring
+  ApiGatewayDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub '${ApiName}-deployment-dashboard-${Environment}'
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "x": 0,
+              "y": 0,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/ApiGateway", "Count", "ApiName", "${ApiName}-${Environment}", "Stage", "production" ],
+                  [ ".", "4XXError", ".", ".", ".", "." ],
+                  [ ".", "5XXError", ".", ".", ".", "." ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "API Gateway Requests and Errors",
+                "period": 300
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12,
+              "y": 0,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/ApiGateway", "Latency", "ApiName", "${ApiName}-${Environment}", "Stage", "production" ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "API Gateway Latency",
+                "period": 300
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0,
+              "y": 6,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/Lambda", "Invocations", "FunctionName", "${BlueLambdaFunction}" ],
+                  [ ".", "Errors", ".", "." ],
+                  [ ".", "Duration", ".", "." ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "Blue Lambda Function Metrics",
+                "period": 300
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12,
+              "y": 6,
+              "width": 12,
+              "height": 6,
+              "properties": {
+                "metrics": [
+                  [ "AWS/Lambda", "Invocations", "FunctionName", "${GreenLambdaFunction}" ],
+                  [ ".", "Errors", ".", "." ],
+                  [ ".", "Duration", ".", "." ]
+                ],
+                "view": "timeSeries",
+                "stacked": false,
+                "region": "${AWS::Region}",
+                "title": "Green Lambda Function Metrics",
+                "period": 300
+              }
+            }
+          ]
+        }
