@@ -594,3 +594,129 @@ echo "✅ Environment prepared with API name: ${API_NAME}"
    ```
 
    The deployment automation script provides a reusable foundation for implementing canary deployments across multiple APIs and environments. This script can be integrated into CI/CD pipelines and customized for specific deployment requirements, enabling teams to implement consistent deployment practices.
+
+## Validation & Testing
+
+1. **Test Blue Environment**:
+
+   ```bash
+   # Test production endpoint (should show Blue environment)
+   echo "Testing Blue environment..."
+   curl -s "${API_ENDPOINT}/production/hello" | jq '.'
+   ```
+
+   Expected output: JSON response with `"environment": "blue"` and `"version": "v1.0.0"`
+
+2. **Test Green Environment via Staging**:
+
+   ```bash
+   # Test staging endpoint (should show Green environment)
+   echo "Testing Green environment via staging..."
+   curl -s "${API_ENDPOINT}/staging/hello" | jq '.'
+   ```
+
+   Expected output: JSON response with `"environment": "green"` and `"version": "v2.0.0"`
+
+3. **Test Canary Traffic Distribution**:
+
+   ```bash
+   # Test canary traffic distribution
+   echo "Testing canary traffic distribution (run multiple times)..."
+   for i in {1..20}; do
+       response=$(curl -s "${API_ENDPOINT}/production/hello")
+       environment=$(echo $response | jq -r '.environment')
+       echo "Request $i: Environment = $environment"
+       sleep 1
+   done
+   ```
+
+   Expected output: Approximately 10% of requests should show `"environment": "green"` and 90% should show `"environment": "blue"`
+
+4. **Verify CloudWatch Metrics**:
+
+   ```bash
+   # Check API Gateway metrics
+   aws cloudwatch get-metric-statistics \
+       --namespace AWS/ApiGateway \
+       --metric-name Count \
+       --dimensions Name=ApiName,Value=${API_NAME} Name=Stage,Value=production \
+       --start-time $(date -u -d '10 minutes ago' '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || \
+                     date -u -v-10M '+%Y-%m-%dT%H:%M:%S') \
+       --end-time $(date -u '+%Y-%m-%dT%H:%M:%S') \
+       --period 300 \
+       --statistics Sum
+   ```
+
+5. **Test Rollback Functionality**:
+
+   ```bash
+   # Test automated rollback
+   echo "Testing rollback functionality..."
+   ./deploy-api.sh ${API_ID} ${BLUE_FUNCTION_ARN} production 0
+   
+   # Verify rollback worked
+   curl -s "${API_ENDPOINT}/production/hello" | jq '.environment'
+   ```
+
+## Cleanup
+
+1. **Remove API Gateway resources**:
+
+   ```bash
+   # Delete API Gateway
+   aws apigateway delete-rest-api \
+       --rest-api-id ${API_ID}
+   
+   echo "✅ Deleted API Gateway"
+   ```
+
+2. **Remove Lambda functions**:
+
+   ```bash
+   # Delete Lambda functions
+   aws lambda delete-function \
+       --function-name ${BLUE_FUNCTION_NAME}
+   
+   aws lambda delete-function \
+       --function-name ${GREEN_FUNCTION_NAME}
+   
+   echo "✅ Deleted Lambda functions"
+   ```
+
+3. **Remove CloudWatch alarms**:
+
+   ```bash
+   # Delete CloudWatch alarms
+   aws cloudwatch delete-alarms \
+       --alarm-names \
+           "${API_NAME}-4xx-errors" \
+           "${API_NAME}-5xx-errors" \
+           "${API_NAME}-high-latency"
+   
+   echo "✅ Deleted CloudWatch alarms"
+   ```
+
+4. **Remove IAM role**:
+
+   ```bash
+   # Detach policies and delete IAM role
+   aws iam detach-role-policy \
+       --role-name api-deployment-lambda-role-${RANDOM_SUFFIX} \
+       --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+   
+   aws iam delete-role \
+       --role-name api-deployment-lambda-role-${RANDOM_SUFFIX}
+   
+   echo "✅ Deleted IAM role"
+   ```
+
+5. **Clean up local files**:
+
+   ```bash
+   # Remove local files
+   rm -f blue-function.py green-function.py
+   rm -f blue-function.zip green-function.zip
+   rm -f deploy-api.sh
+   
+   echo "✅ Cleaned up local files"
+ 
