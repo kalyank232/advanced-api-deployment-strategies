@@ -734,3 +734,28 @@ This recipe demonstrates sophisticated API Gateway deployment strategies that ar
 **Production Considerations**: For production use, consider implementing additional features such as custom domain names with AWS Certificate Manager SSL certificates, API keys for authentication, request/response logging to CloudWatch Logs, and integration with CI/CD pipelines using AWS CodePipeline. The deployment automation script provides a foundation for integration with tools like Jenkins or GitHub Actions, enabling enterprise-scale deployment automation.
 
 > **Tip**: Use API Gateway's stage variables to parameterize backend integrations, enabling dynamic configuration changes without requiring new deployments. This approach follows AWS best practices for environment-specific configuration management.
+
+## Challenge
+
+Extend this deployment strategy by implementing these advanced features:
+
+1. **Multi-Region Deployment**: Implement cross-region blue-green deployments using Route 53 health checks and weighted routing policies for global API availability and disaster recovery scenarios.
+
+2. **Automated Testing Integration**: Add automated testing phases to the deployment pipeline including smoke tests, integration tests, and load tests that must pass before traffic shifting continues, using AWS CodeBuild or Lambda functions.
+
+3. **Custom Domain Management**: Integrate SSL certificate management with AWS Certificate Manager and implement custom domain switching for true blue-green URL swapping with Route 53 alias records.
+
+4. **Advanced Metrics and Dashboards**: Create custom CloudWatch dashboards with business metrics, implement custom metrics from Lambda functions using CloudWatch embedded metrics format, and integrate with AWS X-Ray for distributed tracing.
+
+5. **Database Migration Coordination**: Extend the pattern to handle database schema migrations and data consistency requirements during blue-green deployments with backward compatibility strategies using AWS Database Migration Service.
+
+## Infrastructure Code
+
+### Available Infrastructure as Code:
+
+- [Infrastructure Code Overview](code/README.md) - Detailed description of all infrastructure components
+- [AWS CDK (Python)](code/cdk-python/) - AWS CDK Python implementation
+- [AWS CDK (TypeScript)](code/cdk-typescript/) - AWS CDK TypeScript implementation
+- [CloudFormation](code/cloudformation.yaml) - AWS CloudFormation template
+- [Bash CLI Scripts](code/scripts/) - Example bash scripts using AWS CLI commands to deploy infrastructure
+- [Terraform](code/terraform/) - Terraform configuration files
